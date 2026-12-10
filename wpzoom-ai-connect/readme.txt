@@ -4,7 +4,7 @@ Tags: ai, mcp, claude, chatgpt, connector
 Requires at least: 6.9
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 0.16.0
+Stable tag: 0.17.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -133,6 +133,10 @@ This plugin works with two WPZOOM services. Nothing is sent to either until you 
 8. Settings: choose which custom post types your AI may read or edit.
 
 == Changelog ==
+
+= 0.17.0 =
+* New: install the Custom Features add-on with one click from your WPZOOM AI account
+* Fixed: form fields your AI made without a width
 
 = 0.16.0 =
 * New: keyphrase synonyms and related keyphrases (Yoast SEO Premium)
