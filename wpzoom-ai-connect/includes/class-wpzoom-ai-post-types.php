@@ -1,11 +1,12 @@
 <?php
 /**
- * Which custom post types the WPZOOM AI Connect connection may reach, chosen by the site owner on the AI Connect
+ * Which content types the WPZOOM AI Connect connection may reach, chosen by the site owner on the AI Connect
  * screen: no access, read only, or read and edit (option wpzoom_ai_connect_post_types).
  *
  * The choice is enforced here, on the site, for requests made with the connection's application password
  * (WPZOOM_AI_Scope): REST routes of the type and the per-post capabilities. The connector only asks which types are
- * open so it can offer them. Posts, pages and WordPress's other built-in types are outside this setting.
+ * open so it can offer them. Posts, pages and media can be read only or read and edit (the default); WordPress's
+ * other built-in types are outside this setting.
  *
  * A type the owner has not chosen for yet is closed, because custom post types can hold private data such as form
  * submissions or orders. WPZOOM's own types are open by default: dedicated tools already work on them.
@@ -24,6 +25,9 @@ class WPZOOM_AI_Post_Types {
 	const NONE = 'none';
 	const READ = 'read';
 	const EDIT = 'edit';
+
+	/** WordPress's own content: editable until the owner makes it read-only, never closed. */
+	const BUILT_IN = array( 'page', 'post', 'attachment' );
 
 	/** Types with dedicated WPZOOM tools, open until the owner closes them. */
 	const OPEN_BY_DEFAULT = array( 'portfolio_item', 'slider', 'wpzoom_rcb', 'wpzf-form', 'elementor_library' );
@@ -51,6 +55,9 @@ class WPZOOM_AI_Post_Types {
 		'woocommerce/product-delete'      => array( 'product', false ),
 	);
 
+	/** WooCommerce's types, which have their own section on the AI Connect screen. */
+	const SHOP_TYPES = array( 'product', 'shop_order', 'shop_coupon' );
+
 	/** Per-post capabilities that only look at a post. */
 	const READ_CAPS  = array( 'read_post', 'read_page' );
 	const WRITE_CAPS = array( 'edit_post', 'edit_page', 'delete_post', 'delete_page', 'publish_post' );
@@ -70,10 +77,10 @@ class WPZOOM_AI_Post_Types {
 	/** The access a post type has through the connection. */
 	public static function mode( string $post_type ): string {
 		$post_type = self::TYPE_ALIASES[ $post_type ] ?? $post_type;
+		$saved     = get_option( self::OPTION, array() );
 		if ( ! self::governed( $post_type ) ) {
-			return self::EDIT;
+			return in_array( $post_type, self::BUILT_IN, true ) && is_array( $saved ) && self::READ === ( $saved[ $post_type ] ?? '' ) ? self::READ : self::EDIT;
 		}
-		$saved = get_option( self::OPTION, array() );
 		$mode  = is_array( $saved ) ? ( $saved[ $post_type ] ?? null ) : null;
 		if ( in_array( $mode, array( self::NONE, self::READ, self::EDIT ), true ) ) {
 			return $mode;
@@ -94,10 +101,14 @@ class WPZOOM_AI_Post_Types {
 		return ! WPZOOM_AI_Scope::is_connector_request() || self::mode_allows( self::mode( $post_type ), false );
 	}
 
-	/** The access of the custom post type a REST route belongs to, or null when it does not belong to one. */
+	/** The access of the content type a REST route belongs to, or null when it does not belong to one with a choice. */
 	public static function mode_for_route( string $route ): ?string {
-		foreach ( get_post_types( array( '_builtin' => false, 'show_in_rest' => true ), 'objects' ) as $type ) {
-			$prefix = '/' . trim( $type->rest_namespace ?: 'wp/v2', '/' ) . '/' . ( $type->rest_base ?: $type->name );
+		$route = strtolower( $route ); // WordPress matches routes without regard to case.
+		foreach ( get_post_types( array( 'show_in_rest' => true ), 'objects' ) as $type ) {
+			if ( $type->_builtin && ! in_array( $type->name, self::BUILT_IN, true ) ) {
+				continue;
+			}
+			$prefix = strtolower( '/' . trim( $type->rest_namespace ?: 'wp/v2', '/' ) . '/' . ( $type->rest_base ?: $type->name ) );
 			if ( $route === $prefix || 0 === strpos( $route, $prefix . '/' ) ) {
 				return self::mode( $type->name );
 			}
@@ -121,10 +132,10 @@ class WPZOOM_AI_Post_Types {
 	}
 
 	/**
-	 * The custom post types for the AI Connect screen. A type closed to the REST API cannot be reached by the generic
+	 * The content types for the AI Connect screen, WordPress's own first. A custom type closed to the REST API cannot be reached by the generic
 	 * tools, so it is only offered when WPZOOM has dedicated tools for it.
 	 *
-	 * @return array[] Each with type, label, mode and available.
+	 * @return array[] Each with type, label, mode, available and built_in.
 	 */
 	public static function choices(): array {
 		$out = array();
@@ -140,7 +151,16 @@ class WPZOOM_AI_Post_Types {
 			);
 		}
 		usort( $out, static function ( $a, $b ) { return strcasecmp( $a['label'], $b['label'] ); } );
-		return $out;
+		$own = array_map( static function ( $name ) {
+			return array(
+				'type'      => $name,
+				'label'     => get_post_type_object( $name )->labels->name,
+				'mode'      => self::mode( $name ),
+				'available' => true,
+				'built_in'  => true,
+			);
+		}, self::BUILT_IN );
+		return array_merge( $own, $out );
 	}
 
 	/**
@@ -153,7 +173,7 @@ class WPZOOM_AI_Post_Types {
 		$saved = is_array( $saved ) ? $saved : array();
 		foreach ( self::choices() as $choice ) {
 			$mode = $posted[ $choice['type'] ] ?? null;
-			if ( $choice['available'] && in_array( $mode, array( self::NONE, self::READ, self::EDIT ), true ) ) {
+			if ( $choice['available'] && in_array( $mode, empty( $choice['built_in'] ) ? array( self::NONE, self::READ, self::EDIT ) : array( self::READ, self::EDIT ), true ) ) {
 				$saved[ $choice['type'] ] = $mode;
 			}
 		}
@@ -212,6 +232,29 @@ class WPZOOM_AI_Post_Types {
 		return $args;
 	}
 
+	/** The AI Connect screen asking the owner about one content type. The connector builds the same address for older versions. */
+	public static function ask_url( string $type ): string {
+		return admin_url( 'admin.php?page=wpzoom-ai-connect&tab=settings&wzai_ask=' . rawurlencode( $type ) . '#wzai-post-types' );
+	}
+
+	/**
+	 * What the owner should know before opening a content type, shown with the question.
+	 *
+	 * @return string[]
+	 */
+	public static function ask_notes( string $type ): array {
+		if ( 'shop_order' === $type ) {
+			return array(
+				__( 'Orders hold your customers\' personal details, such as their email, and what they bought. What your AI reads is sent to the AI app you connected.', 'wpzoom-ai-connect' ),
+				__( 'With "read and edit" it can also change an order\'s status and add notes. WooCommerce emails the customer about some of these.', 'wpzoom-ai-connect' ),
+			);
+		}
+		if ( 'product' === $type ) {
+			return array( __( 'Your AI can already read your products. With editing it can also add products, change prices and stock, and delete products.', 'wpzoom-ai-connect' ) );
+		}
+		return array( __( 'Plugins can keep private data in their content. What your AI reads is sent to the AI app you connected.', 'wpzoom-ai-connect' ) );
+	}
+
 	/** Why the connection may not run an ability, or null when it may. */
 	public static function ability_refusal( string $name ): ?WP_Error {
 		$target = self::ability_target( $name );
@@ -229,10 +272,11 @@ class WPZOOM_AI_Post_Types {
 			'wpzoom_ai_type_closed',
 			$object
 				? sprintf(
-					/* translators: 1: post type name such as Orders, 2: closed or read-only */
-					__( '%1$s are %2$s for this AI connection. The site owner chooses what the AI may do with them on the AI Connect screen in WordPress (AI Connect in the admin menu).', 'wpzoom-ai-connect' ),
+					/* translators: 1: post type name such as Orders, 2: closed or read-only, 3: link to the setting */
+					__( '%1$s are %2$s for this AI connection. The site owner chooses what the AI may do with them. Give the user this link so they can decide, and try again only after they say they allowed it: %3$s', 'wpzoom-ai-connect' ),
 					$what,
-					self::READ === $mode ? __( 'read-only', 'wpzoom-ai-connect' ) : __( 'closed', 'wpzoom-ai-connect' )
+					self::READ === $mode ? __( 'read-only', 'wpzoom-ai-connect' ) : __( 'closed', 'wpzoom-ai-connect' ),
+					self::ask_url( $type )
 				)
 				: __( 'This store data is closed to the AI connection.', 'wpzoom-ai-connect' ),
 			array( 'status' => 403 )
